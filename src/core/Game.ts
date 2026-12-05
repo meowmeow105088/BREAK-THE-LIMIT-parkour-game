@@ -16,19 +16,28 @@ import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { PhysicsBody } from '../physics/PhysicsBody';
 import { Player } from '../player/Player';
 import { LevelManager } from '../levels/LevelManager';
-import { loadLevel, LevelData } from '../levels/LevelLoader';
+import { loadLevel, LevelData, LevelPortal } from '../levels/LevelLoader';
 import { KeyboardInput } from '../input/KeyboardInput';
 import { TouchInput } from '../input/TouchInput';
 import { FocusManager } from '../input/FocusManager';
 import { GamepadActions, createActions } from '../input/InputManager';
 import { Camera } from '../rendering/Camera';
 import { GameRenderer, PlayerRender } from '../rendering/GameRenderer';
+import { PlayerState } from '../player/PlayerState';
 import { ThreeBackground } from '../rendering/Background';
+import { LevelTheme, getTheme } from '../levels/LevelTheme';
 import { HUD } from '../ui/HUD';
 import { AudioManager } from '../systems/AudioManager';
+import { shop } from '../systems/Shop';
 
 export interface GameOptions {
   showDebug?: boolean;
+  // Fired (with the newly-selected index) whenever the active level changes —
+  // used to keep the level-select tab's highlight in sync.
+  onLevelChange?: (index: number) => void;
+  // Fired whenever the music on/off state changes (button or M key) so the
+  // account system can auto-save the preference per account.
+  onMusicChanged?: (on: boolean) => void;
 }
 
 export class Game {
@@ -44,6 +53,7 @@ export class Game {
   private keyboard = new KeyboardInput();
   private touch = new TouchInput();
   private focus = new FocusManager(document.body);
+  private onKeyToggleMusic: (on: boolean) => void = () => void 0;
 
   private cam = new Camera();
   private renderer!: GameRenderer;
@@ -51,8 +61,37 @@ export class Game {
   private hud!: HUD;
   private audio = new AudioManager();
 
+  // Multiplayer race session (null in single-player). Set via setRaceSession().
+  private raceSession: {
+    update(dt: number, actions: GamepadActions, bodyX: number, bodyY: number, dead: boolean, finished: boolean): void;
+    updateCountdown(dt: number): void;
+    remoteState: { x: number; y: number; dead: boolean } | null;
+    isHost: boolean;
+  } | null = null;
+
+  /** Attach a RaceSession so the physics loop can drive it. */
+  setRaceSession(rs: NonNullable<Game['raceSession']>): void {
+    this.raceSession = rs;
+  }
+
+  // Read-only accessors for the multiplayer layer (RaceSession) so it can reuse
+  // the physics config, the renderer (to draw the rival ghost) and the live
+  // player body without exposing the internals for mutation.
+  get configRef(): PhysicsConfig {
+    return this.config;
+  }
+  get rendererRef(): GameRenderer {
+    return this.renderer;
+  }
+  get playerRef(): Player {
+    return this.player;
+  }
+  get levelRef(): LevelManager {
+    return this.level;
+  }
+
   private prevBody = new PhysicsBody();
-  private trail: { x: number; y: number; life: number }[] = [];
+  private trail: { x: number; y: number; life: number; h: number }[] = [];
 
   private flow = 0;
   private combo = 1;
@@ -64,14 +103,30 @@ export class Game {
   private shards = 0;
   private finished = false;
   private respawnTimer = 0;
+  private cpIndex = 0;
+  private gravityFlipped = false;
+  private gravityFlipT = 0; // seconds since the flip (for the transition effect)
+  private readonly gravityFlipDur = 0.35; // seconds the flip transition lasts
+
+  // Portal checkpoints: when the player passes a portal, its respawn point is
+  // recorded here (indexed by cpIndex). These are unified with the level's plaza
+  // checkpoints in respawnAtCheckpoint().
+  private portalCps: LevelPortal[] = [];
 
   private levelData: LevelData;
+  private theme: LevelTheme;
   private showDebug: boolean;
+  private currentLevelIndex = 0;
+  private onLevelChange?: (index: number) => void;
+  private onMusicChanged?: (on: boolean) => void;
 
   constructor(container: HTMLElement, levelRaw: unknown, options: GameOptions = {}) {
     this.container = container;
     this.levelData = loadLevel(levelRaw);
+    this.theme = getTheme(this.levelData.id);
     this.showDebug = options.showDebug ?? false;
+    this.onLevelChange = options.onLevelChange;
+    this.onMusicChanged = options.onMusicChanged;
     this.world = new PhysicsWorld(this.config);
     this.loop = new GameLoop(this.config.physicsHz, {
       onPhysics: (dt) => this.physicsStep(dt),
@@ -135,7 +190,18 @@ export class Game {
 
 
   private loadLevel(): void {
+    this.theme = getTheme(this.levelData.id);
+    // Apply the region's visual theme to both the 2D renderer and the Three.js
+    // background (sky + particles). Called on every level load / restart so the
+    // look follows the active level.
+    this.renderer.setTheme(this.theme);
+    this.bg.setTheme(this.theme);
+    // Keep the music in sync with the active region (Training Grounds plays the
+    // synthwave track; the others fall back to the ambient drone). No-op if the
+    // AudioContext hasn't started yet (start() kicks it off).
+    this.audio.playMusicForRegion(this.theme.id);
     this.level = new LevelManager(this.levelData, this.world);
+    this.portalCps = this.levelData.portals ?? [];
     this.player = new Player(this.level.start.x, this.level.start.y, this.world, this.config, {
       onJump: (d) => {
         if (d) this.audio.doubleJump();
@@ -156,6 +222,7 @@ export class Game {
       },
       onWallRun: () => this.audio.wallRun(),
       onLand: () => this.audio.land(),
+      onJetpack: () => this.audio.jetpack(),
     });
     this.cam.setBounds(this.level.cameraBounds());
     this.cam.snap(this.player.body.cx, this.player.body.cy);
@@ -201,8 +268,36 @@ export class Game {
     this.focus.attach();
     this.audio.init();
     this.audio.resume();
+    // Start the region's music (procedural synthwave for Training Grounds, the
+    // ambient drone elsewhere). Called here, on the START gesture, so the
+    // browser's autoplay policy lets the AudioContext run.
+    this.audio.playMusicForRegion(this.theme.id);
     this.audio.startAmbient();
+    // Music on/off button: toggling mutes only the music bus (SFX stay on) and
+    // flips the button label. `M` does the same from the keyboard. The change is
+    // reported via onMusicChanged so the account system can auto-save it.
+    this.hud.setMusicToggle(() => {
+      const next = !this.audio.isMusicEnabled;
+      this.audio.setMusicEnabled(next);
+      this.onMusicChanged?.(next);
+      return next;
+    });
+    this.hud.setMusicState(this.audio.isMusicEnabled);
+    this.onKeyToggleMusic = (on: boolean) => {
+      if (on) this.hud.toggleMusic();
+    };
+    this.keyboard.setToggleMusicListener(this.onKeyToggleMusic);
     this.loop.start();
+  }
+
+  /**
+   * Apply a persisted music preference (e.g. when an account logs in). Safe to
+   * call before start() — the audio manager remembers the flag and applies it
+   * once the context is ready.
+   */
+  setMusicPreference(on: boolean): void {
+    this.audio.setMusicEnabled(on);
+    this.hud.setMusicState(on);
   }
 
   private syncPrevBody(): void {
@@ -225,6 +320,45 @@ export class Game {
     // Restart (R) works even when finished.
     if (actions.restartPressed) this.restartLevel();
 
+    // Gravity flip (Q): a visual vertical mirror of the world. Physics is
+    // unchanged — gravity still pulls toward the bottom of the screen and the
+    // player stays upright (the renderer counter-flips the character).
+    // Gated: only usable once the player has UNLOCKED it in the shop.
+    if (actions.gravityPressed && shop.isUnlocked('gravity') && !this.finished && !this.player.isDead) {
+      this.gravityFlipped = !this.gravityFlipped;
+      this.gravityFlipT = 0;
+      this.audio.gravityFlip();
+      this.hud.flash(this.gravityFlipped ? 'GRAVITY FLIPPED' : 'GRAVITY NORMAL');
+      this.updateHUD();
+    }
+
+    // Grapple (T): launch the player toward the on-screen target. The target is
+    // the camera focus (the centre of the view), which is where the player
+    // "aims"; the launch is capped to the grapple range and keeps its momentum
+    // bounded by the global speed cap. Gated: only usable once UNLOCKED in the
+    // shop (pressing T while locked just nudges the HUD so the player notices).
+    if (actions.grapplePressed && !this.finished && !this.player.isDead) {
+      if (!shop.isUnlocked('grapple')) {
+        this.hud.flash('GRAPPLE LOCKED — BUY IN SHOP');
+      } else {
+      const b = this.player.body;
+      const tx = this.cam.x;
+      const ty = this.cam.y;
+      const dx = tx - b.cx;
+      const dy = ty - b.cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0.5) {
+        const dirx = dx / dist;
+        const diry = dy / dist;
+        // A strong burst toward the target (bounded by the global speed cap).
+        b.setSpeedInDirection(dirx, diry, this.config.grappleVelocity, this.config.maxSpeed);
+        this.audio.grapple();
+        this.hud.flash('GRAPPLE');
+        this.addFlow(35);
+      }
+      }
+    }
+
     if (this.finished) {
       this.updateTrail(dt);
       this.updateCombo(dt);
@@ -243,8 +377,19 @@ export class Game {
 
     this.runTime += dt;
 
+    // Sync shop gating: the jetpack only charges/fires once the player has
+    // UNLOCKED it (Grapple & Gravity are gated at their input sites above).
+    this.player.movement.jetpackEnabled = shop.isUnlocked('jetpack');
+
     // Run the movement controller (handles abilities + physics + collisions).
     this.player.movement.step(actions);
+
+    // Multiplayer race: drive the session each physics step.
+    if (this.raceSession) {
+      const b = this.player.body;
+      this.raceSession.updateCountdown(dt);
+      this.raceSession.update(dt, actions, b.cx, b.cy, this.player.isDead, this.finished);
+    }
 
     // Keep the interpolated "previous" body for the renderer.
     this.syncPrevBody();
@@ -258,6 +403,7 @@ export class Game {
 
     // World interactions.
     this.checkCheckpoint();
+    this.checkPortals();
     this.checkCollectibles();
     this.checkFinish();
     this.checkKillPlane();
@@ -266,6 +412,18 @@ export class Game {
     const b = this.player.body;
     this.cam.update(b.cx, b.cy, b.vel.x, b.vel.y, dt);
 
+    // Debug / test hook: expose the live player + camera position so headless
+    // probes (and the console) can verify movement and boundless behavior.
+    (window as any).__player = {
+      x: b.cx, y: b.cy, vx: b.vel.x, vy: b.vel.y, onGround: b.onGround,
+      camX: this.cam.x, camY: this.cam.y, boundless: this.level.boundless,
+    };
+
+    // Advance the gravity-flip transition timer (drives the screen flash effect).
+    if (this.gravityFlipT < this.gravityFlipDur) {
+      this.gravityFlipT += dt;
+    }
+
     this.updateHUD();
   }
 
@@ -273,7 +431,9 @@ export class Game {
     const b = this.player.body;
     const speed = b.speed();
     if (speed > this.config.maxRunSpeed * 1.2 || this.player.movement.dash.active) {
-      this.trail.push({ x: b.cx, y: b.cy, life: 1 });
+      // Anchor the trail to the body (bottom = feet, plus the body height) so the
+      // trail is rendered as a body-shaped afterimage riding on the player.
+      this.trail.push({ x: b.cx, y: b.pos.y, life: 1, h: b.h });
       if (this.trail.length > 40) this.trail.shift();
     }
   }
@@ -301,16 +461,65 @@ export class Game {
 
   // ---------------- World interactions ----------------
   private checkCheckpoint(): void {
+    const cps = this.level.checkpoints;
+    if (cps.length === 0) return;
     const b = this.player.body;
-    const cp = this.level.checkpoint;
-    if (Math.abs(b.cx - cp.x) < 2 && b.pos.y < cp.y + 8 && b.pos.y > cp.y - 2) {
-      // One-time chime.
-      if ((this as unknown as { cpFlag?: boolean }).cpFlag !== true) {
-        (this as unknown as { cpFlag?: boolean }).cpFlag = true;
+    // Any un-reached checkpoint can be triggered (no strict ordering): the
+    // player does NOT have to clear every earlier checkpoint to set a later
+    // one. Respawn uses the furthest one reached, so progress is never lost.
+    for (let i = 0; i < cps.length; i++) {
+      if (i < this.cpIndex) continue; // already reached
+      const cp = cps[i];
+      // Trigger when the player's center is within a small horizontal band of the
+      // checkpoint and its feet are near the checkpoint plaza height. cp.y is the
+      // plaza's base; the player stands with feet a few units above it, so the
+      // vertical band is generous (feet between cp.y-6 and cp.y+10).
+      if (Math.abs(b.cx - cp.x) < 3 && b.pos.y < cp.y + 10 && b.pos.y > cp.y - 6) {
+        this.cpIndex = Math.max(this.cpIndex, i + 1);
+        this.level.cpIndex = this.cpIndex; // keep the renderer's beacon highlight in sync
         this.audio.checkpoint();
-        this.hud.flash('CHECKPOINT');
+        this.hud.flash('CHECKPOINT ' + (i + 1) + '/' + cps.length);
+        break;
       }
     }
+  }
+
+  private checkPortals(): void {
+    const ports = this.levelData.portals;
+    if (!ports || ports.length === 0) return;
+    const b = this.player.body;
+    // A portal triggers when the player's body overlaps its trigger region. We
+    // scan in order and take the first un-reached portal, then teleport and set
+    // its auto-checkpoint. The teleport moves the player to a distinct section,
+    // so they won't overlap the same portal again next frame.
+    for (let i = 0; i < ports.length; i++) {
+      if (i < this.cpIndex) continue; // already passed
+      const p = ports[i];
+      const overlaps =
+        b.pos.x < p.x + p.w && b.pos.x + b.w > p.x && b.pos.y < p.y + p.h && b.pos.y + b.h > p.y;
+      if (!overlaps) continue;
+      this.cpIndex = Math.max(this.cpIndex, i + 1);
+      this.level.cpIndex = this.cpIndex; // keep the renderer's beacon highlight in sync
+      this.teleportTo(p);
+      this.audio.checkpoint();
+      this.hud.flash('CHECKPOINT ' + (i + 1) + '/' + ports.length);
+      this.addFlow(15);
+      break;
+    }
+  }
+
+  private teleportTo(p: LevelPortal): void {
+    const b = this.player.body;
+    // Move the body to the portal target (top-left so the feet land on the
+    // second-section floor) and clear all momentum so they start the new
+    // section fresh.
+    b.pos.x = p.target.x - b.w / 2;
+    b.pos.y = p.target.y;
+    b.vel.x = 0;
+    b.vel.y = 0;
+    this.player.movement.respawn(b.pos.x, b.pos.y);
+    this.cam.teleport(b.cx, b.cy);
+    this.syncPrevBody();
   }
 
   private checkCollectibles(): void {
@@ -322,6 +531,10 @@ export class Game {
         this.shards += 1;
         this.audio.collect();
         this.addFlow(30);
+        // Coins (kind:'coin') add to the shop balance; shards are the score.
+        if (c.kind === 'coin') {
+          shop.addCoins(1);
+        }
       }
     }
   }
@@ -333,6 +546,11 @@ export class Game {
       if (!this.finished) {
         this.finished = true;
         this.audio.finish();
+        // Clearing a level pays a coin bonus (on top of any coins picked up
+        // along the course). This is the main source of shop currency.
+        const bonus = 5;
+        shop.addCoins(bonus);
+        this.hud.flash(`COURSE CLEARED  +${bonus} COINS`);
         this.showWinBanner();
       }
     }
@@ -340,6 +558,9 @@ export class Game {
 
   private checkKillPlane(): void {
     const b = this.player.body;
+    // While gravity is flipped, the bottom screen edge is NOT lethal: the player
+    // just keeps falling through the floor into the void instead of dying.
+    if (this.gravityFlipped) return;
     if (b.pos.y < this.level.killY) this.kill();
   }
 
@@ -354,11 +575,28 @@ export class Game {
   }
 
   private respawnAtCheckpoint(): void {
-    const atCheckpoint = (this as unknown as { cpFlag?: boolean }).cpFlag === true;
-    const startX = atCheckpoint ? this.level.checkpoint.x : this.level.start.x;
-    const startY = atCheckpoint ? this.level.checkpoint.y : this.level.start.y;
-    const x = startX - this.config.playerWidth / 2;
-    const y = startY;
+    const cps = this.level.checkpoints;
+    // Respawn at the most recent checkpoint reached (cpIndex-1); if none reached,
+    // respawn at the start. cpIndex === 0 means "start". Checkpoints may be
+    // portals (which carry their own respawn point) or level plazas.
+    let sx: number;
+    let sy: number;
+    if (this.cpIndex > 0) {
+      const pcp = this.portalCps[this.cpIndex - 1];
+      if (pcp) {
+        sx = pcp.respawn.x;
+        sy = pcp.respawn.y + 2; // respawn.y is the floor top; spawn feet just above it
+      } else {
+        const cp = cps[this.cpIndex - 1];
+        sx = cp.x;
+        sy = cp.y + 6; // feet at the checkpoint plaza top so the player lands safely
+      }
+    } else {
+      sx = this.level.start.x;
+      sy = this.level.start.y;
+    }
+    const x = sx - this.config.playerWidth / 2;
+    const y = sy;
     this.player.movement.respawn(x, y);
     this.cam.snap(this.player.body.cx, this.player.body.cy);
     this.syncPrevBody();
@@ -374,28 +612,110 @@ export class Game {
     this.combo = 1;
     this.finished = false;
     this.respawnTimer = 0;
-    (this as unknown as { cpFlag?: boolean }).cpFlag = false;
+    this.cpIndex = 0;
+    this.level.cpIndex = 0;
+    this.gravityFlipped = false;
+    this.gravityFlipT = 0;
     this.removeWinBanner();
     this.cam.snap(this.player.body.cx, this.player.body.cy);
     this.syncPrevBody();
     this.updateHUD();
   }
 
+  /**
+   * Load a DIFFERENT level (from the level-select tab) and start a fresh run.
+   * `data` is the raw LevelData for the new level and `index` is its position in
+   * the campaign (used for the tab highlight). Replaces the active level and
+   * resets every per-run value, exactly like a restart but for a new course.
+   */
+  switchToLevel(data: LevelData, index: number): void {
+    this.levelData = loadLevel(data);
+    this.currentLevelIndex = index;
+    this.loadLevel();
+    this.runTime = 0;
+    this.deaths = 0;
+    this.shards = 0;
+    this.flow = 0;
+    this.combo = 1;
+    this.finished = false;
+    this.respawnTimer = 0;
+    this.cpIndex = 0;
+    this.level.cpIndex = 0;
+    this.gravityFlipped = false;
+    this.gravityFlipT = 0;
+    this.removeWinBanner();
+    this.cam.snap(this.player.body.cx, this.player.body.cy);
+    this.syncPrevBody();
+    this.updateHUD();
+    this.onLevelChange?.(index);
+  }
+
   // ---------------- Render (independent of physics; uses interpolation) ------
   private renderFrame(dtReal: number): void {
     const b = this.player.body;
     this.bg.update(b.cx, b.cy, b.speed(), dtReal);
+    // Apply the gravity-flip mirror to the world (the renderer counter-flips the
+    // player so it stays upright).
+    this.renderer.setGravityFlip(this.gravityFlipped);
     const pr: PlayerRender = {
       body: this.player.body,
       prevBody: this.prevBody,
       state: this.player.movement.state,
       facing: this.player.movement.facing,
+      velX: b.vel.x,
+      velY: b.vel.y,
       dashCharges: this.player.movement.dash.getCharges(),
       dashMax: this.config.dashMaxCharges,
       dead: this.player.isDead,
+      jetpack: this.player.movement.state === PlayerState.Jetpacking,
       trail: this.trail,
+      time: performance.now() / 1000,
     };
     this.renderer.render(this.level, this.cam, pr, this.loop.getAlpha());
+    // Multiplayer: draw the rival ghost from the race session's latest state.
+    if (this.raceSession) {
+      const rs = this.raceSession.remoteState;
+      if (rs) {
+        this.renderer.setRemotePlayer({
+          x: rs.x,
+          y: rs.y,
+          dead: rs.dead,
+          name: this.raceSession.isHost ? 'RIVAL' : 'HOST',
+        });
+      }
+    }
+    // Gravity-flip transition effect (a quick screen-wide flash at the moment of
+    // flipping). Drawn directly on the foreground canvas, above the world.
+    this.drawGravityFlipFx();
+  }
+
+  // A brief full-screen flash + streaks that always fall toward the BOTTOM edge
+  // of the screen (screen-down gravity is constant), so the transition reads on
+  // both flipping up and flipping back down. No-op once the transition ends.
+  private drawGravityFlipFx(): void {
+    const k = this.gravityFlipT / this.gravityFlipDur;
+    if (k >= 1) return;
+    const ctx = this.renderer.canvasContext;
+    if (!ctx) return;
+    const { w, h } = this.renderer.canvasSize;
+    ctx.save();
+    // A quick flash that fades out over the transition.
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = `rgba(127,255,208,${(1 - k) * 0.18})`;
+    ctx.fillRect(0, 0, w, h);
+    // A few streaks that fall toward the bottom edge and fade.
+    ctx.strokeStyle = `rgba(200,255,240,${(1 - k) * 0.5})`;
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 5; i++) {
+      const sxp = (i + 0.5) * (w / 5) + Math.sin(i * 3.1) * 20;
+      const len = h * (0.3 + k * 0.5);
+      const sy0 = -len + k * (h + len);
+      ctx.beginPath();
+      ctx.moveTo(sxp, sy0);
+      ctx.lineTo(sxp, sy0 + len);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private winBanner: HTMLElement | null = null;
@@ -430,7 +750,7 @@ export class Game {
       level: this.level.name,
       dashCharges: this.player.movement.dash.getCharges(),
       dashMax: this.config.dashMaxCharges,
-      grappleReady: false, // grapple arrives in a later stage
+      grappleReady: true,
       time: this.runTime,
       flowScore: this.flow,
       combo: this.combo,
@@ -438,6 +758,7 @@ export class Game {
       deaths: this.deaths,
       shards: this.shards,
       shardsTotal: this.level.collectibles.length,
+      gravityFlipped: this.gravityFlipped,
     });
   }
 

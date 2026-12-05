@@ -99,6 +99,67 @@
       .start-btn:hover { transform: translateY(-2px); box-shadow: 0 0 34px rgba(127,255,208,.7); }
       .start-btn:active { transform: translateY(1px); }
       .start-hint { font-size: 11px; color: #5f7196; letter-spacing: .12em; }
+      .mp-btn { background: #ff50dc; box-shadow: 0 0 26px rgba(255,80,220,.45); margin-top: 4px; }
+      .mp-btn:hover { box-shadow: 0 0 34px rgba(255,80,220,.65); }
+
+      /* ---- Multiplayer matchmaking screen ---- */
+      #mp-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 21;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background: radial-gradient(circle at 50% 38%, #2a0f24 0%, #0b0e1a 70%);
+        color: #eaf2ff;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+        text-align: center;
+        user-select: none;
+      }
+      #mp-screen.hidden { display: none; }
+      .mp-panel { display: flex; gap: 10px; }
+      .mp-tab {
+        cursor: pointer;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: .08em;
+        color: #9fb4d8;
+        background: rgba(10,14,30,.6);
+        border: 1px solid #22314f;
+        border-radius: 9px;
+        padding: 11px 22px;
+      }
+      .mp-tab.active { color: #0b0e1a; background: #ff50dc; border-color: #ff50dc; box-shadow: 0 0 18px rgba(255,80,220,.45); }
+      .mp-key {
+        font-size: 40px;
+        font-weight: 800;
+        letter-spacing: .18em;
+        color: #ff9af0;
+        text-shadow: 0 0 22px rgba(255,80,220,.5);
+        min-height: 46px;
+      }
+      .mp-input {
+        font-family: inherit;
+        font-size: 22px;
+        font-weight: 800;
+        letter-spacing: .22em;
+        text-align: center;
+        text-transform: uppercase;
+        color: #eaf2ff;
+        background: rgba(10,14,30,.7);
+        border: 1px solid #22314f;
+        border-radius: 10px;
+        padding: 12px 18px;
+        width: 240px;
+        outline: none;
+      }
+      .mp-input:focus { border-color: #ff50dc; box-shadow: 0 0 14px rgba(255,80,220,.35); }
+      .mp-status { font-size: 13px; color: #9fb4d8; letter-spacing: .06em; max-width: 420px; }
+      .mp-status.err { color: #ff9db0; }
+      .mp-back { background: #2a3550; color: #cfe9ff; box-shadow: none; font-size: 14px; padding: 10px 24px; }
 
       /* ---- Boot error (shown if the game fails to start) ---- */
       #boot-error {
@@ -170,6 +231,7 @@
       .hud-speed .unit { font-size: 13px; color: #6a8; }
       .hud-dash { font-size: 14px; color: #c884ff; margin-top: 4px; letter-spacing: .1em; }
       .hud-grapple { font-size: 12px; margin-top: 3px; letter-spacing: .05em; }
+      .hud-gravity { font-size: 12px; margin-top: 3px; letter-spacing: .05em; }
 
       .hud-score { font-size: 18px; font-weight: 700; color: #fff; }
       .hud-combo { font-size: 22px; font-weight: 800; margin-top: 2px; }
@@ -187,6 +249,34 @@
         padding: 4px 12px;
         border-radius: 10px;
         white-space: nowrap;
+      }
+      /* Music on/off toggle (top-right, next to the restart button). */
+      .hud-music {
+        position: absolute;
+        top: 14px;
+        right: 150px; /* leaves room for the restart button at the far right */
+      }
+      .hud-music-btn {
+        cursor: pointer;
+        pointer-events: auto;
+        font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: .08em;
+        color: #0b0e1a;
+        background: #7fffd0;
+        border: none;
+        border-radius: 10px;
+        padding: 7px 12px;
+        box-shadow: 0 0 16px rgba(127,255,208,0.4);
+        transition: transform .1s ease, box-shadow .15s ease, background .15s ease;
+      }
+      .hud-music-btn:hover { transform: translateY(-1px); box-shadow: 0 0 24px rgba(127,255,208,0.6); }
+      .hud-music-btn:active { transform: translateY(1px); }
+      .hud-music-btn.off {
+        background: #2a3550;
+        color: #8ea0c8;
+        box-shadow: 0 0 10px rgba(80,100,150,0.25);
       }
       .hud-flash {
         position: absolute;
@@ -259,7 +349,24 @@
         <span class="k">R</span><span>Restart</span>
       </div>
       <button class="start-btn" id="start-btn">START</button>
+      <button class="start-btn mp-btn" id="multiplayer-btn">MULTIPLAYER RACE</button>
       <p class="start-hint">REACH THE GOAL PAD · COLLECT THE SHARDS</p>
+    </div>
+
+    <!-- Multiplayer matchmaking screen (room-code host/join). Shown when the
+         player picks MULTIPLAYER RACE from the start screen. -->
+    <div id="mp-screen" class="hidden">
+      <h1 class="start-title" style="font-size:clamp(24px,5vw,40px);">MULTIPLAYER RACE</h1>
+      <p class="start-sub">2-PLAYER · EXTREME GAUNTLET · FIRST TO FINISH WINS</p>
+      <div class="mp-panel">
+        <button class="mp-tab active" data-mp="host">HOST A ROOM</button>
+        <button class="mp-tab" data-mp="join">JOIN A ROOM</button>
+      </div>
+      <div class="mp-key" id="mp-key"></div>
+      <input class="mp-input" id="mp-input" placeholder="Enter room key" maxlength="6" autocomplete="off" spellcheck="false" />
+      <button class="start-btn" id="mp-go">HOST</button>
+      <p class="mp-status" id="mp-status">Pick a mode. Host a key, or enter a friend's key to join.</p>
+      <button class="start-btn mp-back" id="mp-back">← BACK</button>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

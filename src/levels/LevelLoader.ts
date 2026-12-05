@@ -19,6 +19,18 @@ export interface LevelCollectible {
   kind?: string;
 }
 
+export interface LevelPortal {
+  // Trigger region (where the player must overlap to be teleported).
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  // World-space point the player is moved to on entry (the second-section spawn).
+  target: { x: number; y: number };
+  // Respawn point set when the portal is entered (auto-checkpoint).
+  respawn: { x: number; y: number };
+}
+
 export interface LevelData {
   id: string;
   name: string;
@@ -28,9 +40,18 @@ export interface LevelData {
   height: number;
   start: { x: number; y: number };
   finish: { x: number; y: number; w: number; h: number };
-  checkpoint: { x: number; y: number; w: number; h: number };
+  checkpoint?: { x: number; y: number; w: number; h: number };
+  checkpoints?: { x: number; y: number; w: number; h: number }[];
+  // Optional teleports that also act as auto-checkpoints. Each portal moves the
+  // player to a second section when their body overlaps its trigger region.
+  portals?: LevelPortal[];
   killY: number;
   camera: { minX: number; maxX: number; minY: number; maxY: number };
+  // When true, the level is "boundless": there are no walls, no left/right/up
+  // limits, and the camera follows the player infinitely. Only the bottom void
+  // line (killY) remains as a boundary. All gameplay (checkpoints, shards,
+  // finish) is unaffected.
+  boundless?: boolean;
   platforms: LevelPlatform[];
   collectibles: LevelCollectible[];
 }

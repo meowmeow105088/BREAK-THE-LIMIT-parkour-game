@@ -88,6 +88,15 @@ export class Camera {
     this.x = this.targetX = px;
     this.y = this.targetY = py + 1.5;
   }
+
+  /**
+   * Instantly re-center the camera on a new point (used after a portal teleport
+   * so the view jumps with the player, with no smooth-follow lag).
+   */
+  teleport(px: number, py: number): void {
+    this.x = this.targetX = px;
+    this.y = this.targetY = py + 1.5;
+  }
 }
 
 function clamp(v: number, lo: number, hi: number): number {

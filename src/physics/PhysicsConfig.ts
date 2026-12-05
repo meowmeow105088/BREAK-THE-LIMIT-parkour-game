@@ -38,6 +38,14 @@ const RAW = {
   wallJumpY: 12,
   wallStickGripPercent: 40,
 
+  grappleVelocity: 26, // world units/s toward the target on T
+  grappleRange: 14, // max distance (world units) a grapple will reach
+
+  jetpackLift: 95, // upward accel (units/s^2) while the jetpack (hold W) fires
+  jetpackBoost: 130, // horizontal accel (units/s^2) toward facing while the jetpack fires
+  jetpackMaxSpeed: 240, // min() cap on speed while the jetpack fires (fast but bounded)
+  jetpackHoldTime: 1, // seconds W must be held before the jetpack fires
+
   slideSpeedPercent: 125,
   slideDecel: 6,
   slideDurationMs: 900,
@@ -87,6 +95,16 @@ export interface PhysicsConfig {
   wallJumpX: number;
   wallJumpY: number;
   wallStickGrip: number;
+
+  // --- Grapple (derived) ---
+  grappleVelocity: number;
+  grappleRange: number;
+
+  // --- Jetpack (hold W in the air) ---
+  jetpackLift: number;
+  jetpackBoost: number;
+  jetpackMaxSpeed: number;
+  jetpackHoldTime: number;
 
   // --- Sliding (derived) ---
   slideSpeed: number;
@@ -142,6 +160,16 @@ export const DEFAULT_CONFIG: PhysicsConfig = {
   wallJumpX: RAW.wallJumpX,
   wallJumpY: RAW.wallJumpY,
   wallStickGrip: RAW.wallStickGripPercent / 100,
+
+  // Grapple
+  grappleVelocity: RAW.grappleVelocity,
+  grappleRange: RAW.grappleRange,
+
+  // Jetpack
+  jetpackLift: RAW.jetpackLift,
+  jetpackBoost: RAW.jetpackBoost,
+  jetpackMaxSpeed: RAW.jetpackMaxSpeed,
+  jetpackHoldTime: RAW.jetpackHoldTime,
 
   // Sliding (percent -> multiplier, milliseconds -> seconds)
   slideSpeed: RAW.slideSpeedPercent / 100,

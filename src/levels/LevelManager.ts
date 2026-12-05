@@ -22,25 +22,54 @@ export class LevelManager {
 
   start = { x: 0, y: 0 };
   checkpoint = { x: 0, y: 0 };
+  checkpoints: { x: number; y: number }[] = [];
+  // Index of the next checkpoint to trigger (0..checkpoints.length). Set by the
+  // Game each physics step; read by the renderer to highlight the next beacon.
+  cpIndex = 0;
   finish = { x: 0, y: 0, w: 1, h: 1 };
   killY = -10;
   collectibles: CollectibleState[] = [];
+  // True when this level runs in "boundless" mode (no walls, infinite X/Y view).
+  boundless = false;
 
   constructor(data: LevelData, world: PhysicsWorld) {
     this.data = data;
     this.world = world;
     this.collision = world.collision;
+    this.boundless = !!data.boundless;
 
     this.collision.clear();
     for (const p of data.platforms) {
       const kind = p.kind ?? 'block';
       // Non-solid decorative kinds are skipped for collision (none here yet).
+      // In boundless mode, walls are removed so the player is never blocked
+      // from moving left / right / up — only the void line (killY) remains.
+      if (this.boundless && kind === 'wall') continue;
       const platform: Platform = { x: p.x, y: p.y, w: p.w, h: p.h, kind };
       this.collision.add(platform);
     }
 
+    // Boundless mode: add an endless ground plane at the level's baseline so the
+    // player has solid footing to roam left / right and fly up freely. The void
+    // line (killY) stays below as the world's only death boundary.
+    if (this.boundless) {
+      const baseY = Math.min(data.start.y, ...data.platforms.map((p) => p.y));
+      const FLOOR = 6; // world units thick, matching the original ground slabs
+      this.collision.add({
+        x: -5000,
+        y: baseY,
+        w: 10000,
+        h: FLOOR,
+        kind: 'ground',
+      });
+    }
+
     this.start = { ...data.start };
-    this.checkpoint = { x: data.checkpoint.x + data.checkpoint.w / 2, y: data.checkpoint.y };
+    // Multi-checkpoint support: prefer the `checkpoints` array; fall back to the
+    // single legacy `checkpoint` field so old levels keep working.
+    const cpList = data.checkpoints ?? (data.checkpoint ? [data.checkpoint] : []);
+    this.checkpoints = cpList.map((c) => ({ x: c.x + c.w / 2, y: c.y }));
+    this.checkpoint = this.checkpoints[0] ?? { x: 0, y: 0 };
     this.finish = { ...data.finish };
     this.killY = data.killY;
     this.collectibles = data.collectibles.map((c) => ({
@@ -60,6 +89,9 @@ export class LevelManager {
   }
 
   cameraBounds() {
+    // In boundless mode the camera is unbounded so it can follow the player
+    // infinitely far in every direction.
+    if (this.boundless) return null;
     return this.data.camera;
   }
 }

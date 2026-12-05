@@ -6,7 +6,7 @@
 //   W / Space      -> jump
 //   S / ArrowDown  -> slide
 //   Shift / F      -> dash
-//   E              -> grapple
+//   T              -> grapple
 //   Q              -> gravity switch
 //   W (contextual) -> vault / interact  (handled as `vault`)
 //   R              -> restart
@@ -18,6 +18,7 @@ type KeyState = { down: boolean; pressed: boolean };
 export class KeyboardInput {
   private keys = new Map<string, KeyState>();
   private attached = false;
+  private musicListener: ((on: boolean) => void) | null = null;
 
   // Map of action -> key codes
   private map: Record<string, string[]> = {
@@ -26,7 +27,7 @@ export class KeyboardInput {
     jump: ['KeyW', 'Space', 'ArrowUp'],
     slide: ['KeyS', 'ArrowDown'],
     dash: ['ShiftLeft', 'ShiftRight', 'KeyF'],
-    grapple: ['KeyE'],
+    grapple: ['KeyT'],
     gravity: ['KeyQ'],
     vault: ['KeyW'], // contextual (same physical key as jump; movement resolves order)
     restart: ['KeyR'],
@@ -40,6 +41,10 @@ export class KeyboardInput {
       // Prevent page scroll / default actions for keys we use.
       if (this.isGameKey(e.code)) {
         e.preventDefault();
+      }
+      // Music toggle (M) is a one-shot key, not a held game action.
+      if (e.code === 'KeyM' && this.musicListener) {
+        this.musicListener(true);
       }
       const k = this.keys.get(e.code);
       if (k) {
@@ -82,6 +87,11 @@ export class KeyboardInput {
     this._cleanup?.();
     this._cleanup = undefined;
     this.attached = false;
+  }
+
+  /** Register a one-shot callback fired when the music key (M) is pressed. */
+  setToggleMusicListener(fn: (on: boolean) => void): void {
+    this.musicListener = fn;
   }
 
   private isGameKey(code: string): boolean {

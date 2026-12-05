@@ -36,6 +36,7 @@ export interface PlayerEvents {
   onWallJump?(): void;
   onWallRun?(): void;
   onLand?(): void;
+  onJetpack?(): void;
   onStateChange?(state: PlayerState): void;
 }
 
@@ -58,10 +59,17 @@ export class MovementController {
   private wasWallRunning = false;
   private doubleJumpUsed = true;
   private dead = false;
+  private jetpackHold = 0; // seconds W has been held in the air (jetpack charge-up)
+  private jetpackWasActive = false; // was the jetpack firing last frame (for release decel)
 
   state: PlayerState = PlayerState.Idle;
   facing = 1;
   maxSpeedRun = 0;
+
+  // Shop gating: whether the jetpack (hold W) is UNLOCKED. The Game sets this
+  // from the shop before each step. When false, holding W never charges/fires
+  // the jetpack (the jump/double-jump still work as normal).
+  jetpackEnabled = true;
 
   private events: PlayerEvents;
 
@@ -95,6 +103,8 @@ export class MovementController {
     this.wall.reset();
     this.slide.reset();
     this.maxSpeedRun = 0;
+    this.jetpackHold = 0;
+    this.jetpackWasActive = false;
     this.setState(PlayerState.Idle);
   }
 
@@ -178,36 +188,64 @@ export class MovementController {
 
     // ---- 3. Apply acceleration & gravity (tuned by state) ----
     const dashing = this.dash.active;
+    // Jetpack: hold W continuously for `jetpackHoldTime` (2s) before it fires.
+    // The hold time counts while W is held, on the ground OR in the air (W is
+    // the jump key, so a grounded player can charge up). It only resets when W
+    // is released (or while dashing). Once fully charged, the jetpack fires
+    // regardless of ground contact: the lift exceeds gravity, so it launches
+    // the player upward from the ground or sustains flight in the air.
+    if (actions.jump && !dashing && this.jetpackEnabled) {
+      this.jetpackHold += dt;
+    } else {
+      this.jetpackHold = 0;
+    }
+    const jetpack = this.jetpackEnabled && this.jetpackHold >= config.jetpackHoldTime;
     if (!dashing) {
-      const accel = body.onGround ? config.groundAcceleration : config.airAcceleration;
-      if (dir !== 0) {
-        body.vel.x += dir * accel * dt;
-        // On ground, clamp to running speed; fast momentum from abilities is
-        // preserved (we do NOT cap it).
-        if (body.onGround) {
-          if (dir > 0 && body.vel.x > config.maxRunSpeed) body.vel.x = config.maxRunSpeed;
-          if (dir < 0 && body.vel.x < -config.maxRunSpeed) body.vel.x = -config.maxRunSpeed;
+      if (jetpack) {
+        // Charged & W still held: sustained upward lift (long jump) + boost
+        // toward the facing direction. Overrides gravity & air control.
+        body.vel.y += config.jetpackLift * dt;
+        body.vel.x += this.facing * config.jetpackBoost * dt;
+        if (body.speed() > config.jetpackMaxSpeed) {
+          const s = config.jetpackMaxSpeed / body.speed();
+          body.vel.x *= s;
+          body.vel.y *= s;
         }
-      } else if (body.onGround) {
-        const f = config.groundFriction * dt;
-        body.vel.x = body.vel.x > 0 ? Math.max(0, body.vel.x - f) : Math.min(0, body.vel.x + f);
+        this.events.onJetpack?.();
       } else {
-        const f = config.airFriction * dt;
-        body.vel.x = body.vel.x > 0 ? Math.max(0, body.vel.x - f) : Math.min(0, body.vel.x + f);
-      }
+        const accel = body.onGround ? config.groundAcceleration : config.airAcceleration;
+        if (dir !== 0) {
+          body.vel.x += dir * accel * dt;
+          // On ground, clamp to running speed; fast momentum from abilities is
+          // preserved (we do NOT cap it).
+          if (body.onGround) {
+            if (dir > 0 && body.vel.x > config.maxRunSpeed) body.vel.x = config.maxRunSpeed;
+            if (dir < 0 && body.vel.x < -config.maxRunSpeed) body.vel.x = -config.maxRunSpeed;
+          }
+        } else if (body.onGround) {
+          const f = config.groundFriction * dt;
+          body.vel.x = body.vel.x > 0 ? Math.max(0, body.vel.x - f) : Math.min(0, body.vel.x + f);
+        } else {
+          const f = config.airFriction * dt;
+          body.vel.x = body.vel.x > 0 ? Math.max(0, body.vel.x - f) : Math.min(0, body.vel.x + f);
+        }
 
-      // Gravity (not while wall running; wall run tunes vertical motion itself).
-      if (!this.wall.isWallRunning()) {
-        body.vel.y -= config.gravity * dt;
-        if (body.vel.y < -config.maxFallSpeed) body.vel.y = -config.maxFallSpeed;
+        // Gravity (not while wall running; wall run tunes vertical motion itself).
+        if (!this.wall.isWallRunning()) {
+          body.vel.y -= config.gravity * dt;
+          if (body.vel.y < -config.maxFallSpeed) body.vel.y = -config.maxFallSpeed;
+        }
       }
     }
 
     // ---- 4. Abilities that modify velocity ----
-    const jres = this.jump.tryJump(this.jumpCtx());
-    if (jres.jumped) {
-      this.events.onJump?.(jres.doubled);
-      this.dash.update(dt, config);
+    // Don't consume the double jump while the jetpack is actively firing.
+    if (!jetpack) {
+      const jres = this.jump.tryJump(this.jumpCtx());
+      if (jres.jumped) {
+        this.events.onJump?.(jres.doubled);
+        this.dash.update(dt, config);
+      }
     }
 
     if (this.wall.tryWallJump(this.wallCtx())) this.events.onWallJump?.();
@@ -259,17 +297,31 @@ export class MovementController {
     const speed = body.speed();
     if (speed > this.maxSpeedRun) this.maxSpeedRun = speed;
 
+    // Jetpack release: the moment W is let go (or the player lands), instantly
+    // drop speed to normal run speed so the "insanely fast" velocity does not
+    // carry over into normal movement.
+    if (this.jetpackWasActive && !jetpack && !dashing) {
+      const speed = body.speed();
+      if (speed > config.maxRunSpeed) {
+        const s = config.maxRunSpeed / speed;
+        body.vel.x *= s;
+        body.vel.y *= s;
+      }
+    }
+    this.jetpackWasActive = jetpack;
+
     // ---- 9. State machine ----
-    this.resolveState(dir, grounded, dashing, this.wall.isWallRunning());
+    this.resolveState(dir, grounded, dashing, this.wall.isWallRunning(), jetpack);
 
     this.applyHeight();
 
     return { grounded, wallDir: body.wallDir, onCeiling: body.onCeiling };
   }
 
-  private resolveState(dir: number, grounded: boolean, dashing: boolean, wallRunning: boolean): void {
+  private resolveState(dir: number, grounded: boolean, dashing: boolean, wallRunning: boolean, jetpack: boolean): void {
     if (this.dead) return this.setState(PlayerState.Dead);
     if (dashing) return this.setState(PlayerState.Dashing);
+    if (jetpack) return this.setState(PlayerState.Jetpacking);
     if (this.wall.isWallJumping()) return this.setState(PlayerState.WallJumping);
     if (wallRunning) return this.setState(PlayerState.WallRunning);
     if (this.slide.active && grounded) return this.setState(PlayerState.Sliding);

@@ -19,11 +19,14 @@ export interface HudData {
   deaths: number;
   shards: number;
   shardsTotal: number;
+  gravityFlipped: boolean; // true when the gravity-flip (Q) is active
 }
 
 export class HUD {
   private root: HTMLDivElement;
   private els: Record<string, HTMLElement> = {};
+  private musicBtn: HTMLButtonElement | null = null;
+  private musicOn = true;
 
   constructor(container: HTMLElement) {
     this.root = document.createElement('div');
@@ -41,6 +44,7 @@ export class HUD {
         <div class="hud-speed"><span id="hud-speed">0.0</span> <span class="unit">u/s</span></div>
         <div class="hud-dash" id="hud-dash">DASH ▮▮▮</div>
         <div class="hud-grapple" id="hud-grapple">GRAPPLE ●</div>
+        <div class="hud-gravity" id="hud-gravity">GRAVITY ↓</div>
       </div>
       <div class="hud-bottom-right">
         <div class="hud-score">FLOW <span id="hud-score">0</span></div>
@@ -48,14 +52,55 @@ export class HUD {
         <div class="hud-shards" id="hud-shards">◆ 0/0</div>
         <div class="hud-pr" id="hud-pr">PR 0.0</div>
       </div>
+      <div class="hud-music" id="hud-music">
+        <button class="hud-music-btn" id="hud-music-btn" title="Toggle music (M)">🎵 MUSIC ON</button>
+      </div>
       <div class="hud-controls" id="hud-controls">
-        A/D move · W/Space jump · Shift/F dash · S slide · R restart
+        A/D move · W/Space jump · Shift/F dash · S slide · T grapple · Q gravity-flip · M music · R restart
       </div>
     `;
     container.appendChild(this.root);
 
-    const ids = ['hud-level', 'hud-region', 'hud-time', 'hud-deaths', 'hud-speed', 'hud-dash', 'hud-grapple', 'hud-score', 'hud-combo', 'hud-shards', 'hud-pr'];
+    const ids = ['hud-level', 'hud-region', 'hud-time', 'hud-deaths', 'hud-speed', 'hud-dash', 'hud-grapple', 'hud-gravity', 'hud-score', 'hud-combo', 'hud-shards', 'hud-pr'];
     for (const id of ids) this.els[id] = this.root.querySelector('#' + id)!;
+
+    // Music toggle button (pointer-events re-enabled since the HUD root is none).
+    this.musicBtn = this.root.querySelector('#hud-music-btn') as HTMLButtonElement;
+    if (this.musicBtn) {
+      this.musicBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.toggleMusic();
+      });
+    }
+  }
+
+  /**
+   * Wire up the music toggle. The callback toggles the audio manager's music
+   * state and returns the new on/off value, so the button label stays in sync.
+   */
+  setMusicToggle(toggle: () => boolean): void {
+    this._toggle = toggle;
+  }
+
+  private _toggle: (() => boolean) | null = null;
+
+  /** Flip the music state (via the wired callback) and update the label. */
+  toggleMusic(): void {
+    if (!this._toggle) return;
+    this.musicOn = this._toggle();
+    this.updateMusicBtn();
+  }
+
+  /** Reflect an externally-set music state (e.g. after audio init) on the button. */
+  setMusicState(on: boolean): void {
+    this.musicOn = on;
+    this.updateMusicBtn();
+  }
+
+  private updateMusicBtn(): void {
+    if (!this.musicBtn) return;
+    this.musicBtn.textContent = this.musicOn ? '🎵 MUSIC ON' : '🔇 MUSIC OFF';
+    this.musicBtn.classList.toggle('off', !this.musicOn);
   }
 
   update(d: HudData): void {
@@ -68,6 +113,8 @@ export class HUD {
     this.els['hud-dash'].textContent = 'DASH ' + pips;
     this.els['hud-grapple'].textContent = d.grappleReady ? 'GRAPPLE ●' : 'GRAPPLE ○';
     this.els['hud-grapple'].style.color = d.grappleReady ? '#7fffd0' : '#445';
+    this.els['hud-gravity'].textContent = d.gravityFlipped ? 'GRAVITY ↑' : 'GRAVITY ↓';
+    this.els['hud-gravity'].style.color = d.gravityFlipped ? '#ffd84d' : '#5f7a8a';
     this.els['hud-score'].textContent = String(d.flowScore);
     this.els['hud-combo'].textContent = '×' + d.combo;
     this.els['hud-combo'].style.color = d.combo > 1 ? '#ffd84d' : '#889';
