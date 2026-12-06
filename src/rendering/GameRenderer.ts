@@ -287,20 +287,77 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  // Distinct palettes for the DYNAMIC platform kinds. Themes only define
+  // ground/platform/wall/hazard/block, so these fallbacks keep every region's
+  // look while making the new platform types instantly readable. A theme that
+  // ever defines one of these kinds wins over the fallback.
+  private static readonly KIND_STYLE: Record<string, PlatformPalette> = {
+    mover: { top: '#2ee6ff', face: '#155066', faceD: '#0c3244', glow: '#2ee6ff', line: 'rgba(46,230,255,0.14)' },
+    crumble: { top: '#ffb347', face: '#5c4326', faceD: '#3a2a17', glow: '#ffb347', line: 'rgba(255,179,71,0.14)' },
+    bounce: { top: '#5fff9e', face: '#1c5c38', faceD: '#0e3a22', glow: '#5fff9e', line: 'rgba(95,255,158,0.16)' },
+    ice: { top: '#e8f8ff', face: '#9fd4ee', faceD: '#6fa8cc', glow: '#dff4ff', line: 'rgba(223,244,255,0.2)' },
+    conveyor: { top: '#ffd84d', face: '#5c5024', faceD: '#3a3216', glow: '#ffd84d', line: 'rgba(255,216,77,0.14)' },
+    oneway: { top: '#7fd0ff', face: '#274a60', faceD: '#183040', glow: '#7fd0ff', line: 'rgba(127,208,255,0.12)' },
+    blink: { top: '#d08aff', face: '#4a2a66', faceD: '#2e1a40', glow: '#d08aff', line: 'rgba(208,138,255,0.16)' },
+  };
+
+  private static paletteFor(theme: LevelTheme, kind: string): PlatformPalette {
+    const themed = (theme as unknown as Record<string, PlatformPalette>)[kind];
+    return themed ?? GameRenderer.KIND_STYLE[kind] ?? theme.block;
+  }
+
+  /** Faint dashed outline used for intangible platforms (blink ghosts / crumble remains). */
+  private drawGhostRect(x: number, y: number, w: number, h: number, color: string, alpha: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+
   private drawPlatform(p: Platform, sx: (x: number) => number, sy: (y: number) => number, zoom: number): void {
     const ctx = this.ctx;
-    const x = sx(p.x);
+    const kind = p.kind ?? 'block';
+    const t = performance.now() / 1000;
+    const seed = p.id ?? Math.round(p.x * 7.13 + p.y * 3.7);
+
+    // --- intangible states: blink ghosts & crumbled remains --------------
+    if (p.disabled) {
+      const x0 = sx(p.x);
+      const y0 = sy(p.y + p.h);
+      const w0 = p.w * zoom;
+      const h0 = p.h * zoom;
+      const th0 = GameRenderer.paletteFor(this.theme, kind);
+      if (kind === 'blink') {
+        // Pulsing ghost outline while the platform is phased out.
+        this.drawGhostRect(x0, y0, w0, h0, th0.glow, 0.10 + 0.07 * Math.sin(t * 6 + seed));
+      } else if (kind === 'crumble') {
+        // Dashed remains where the platform broke away (fades as respawn nears).
+        this.drawGhostRect(x0, y0, w0, h0, th0.glow, 0.16);
+      }
+      return;
+    }
+
+    // Crumble shake: jitter the whole piece while its break timer runs.
+    const shake =
+      kind === 'crumble' && p.crumbleState === 'shaking'
+        ? Math.sin(t * 46 + seed) * zoom * 0.14
+        : 0;
+
+    const x = sx(p.x) + shake;
     const y = sy(p.y + p.h); // top edge
     const w = p.w * zoom;
     const h = p.h * zoom;
-    const kind = p.kind ?? 'block';
-    const themeMap = this.theme as unknown as Record<string, PlatformPalette>;
-    const th = themeMap[kind] ?? this.theme.block;
+    const th = GameRenderer.paletteFor(this.theme, kind);
     const isWall = kind === 'wall';
     const isHazard = kind === 'hazard';
-    const isPlatform = kind === 'platform' || kind === 'grapple';
-    const seed = p.id ?? Math.round(p.x * 7.13 + p.y * 3.7);
-    const t = performance.now() / 1000;
+    // Thin floating slabs get the island taper (original kinds + dynamic ones).
+    const isPlatform =
+      kind === 'platform' || kind === 'grapple' ||
+      kind === 'mover' || kind === 'crumble' || kind === 'blink' || kind === 'oneway';
 
     // Under-glow so the piece reads as "floating" / part of the arena. When
     // gravity is flipped the visual "down" is the top of the platform (world y),
@@ -437,6 +494,158 @@ export class GameRenderer {
         ctx.arc(mx, my, mr, 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
+    }
+
+    // Per-kind decorations for the dynamic platform types.
+    this.drawKindDecor(kind, p, x, y, w, h, sx, sy, zoom, t, seed);
+  }
+
+  /**
+   * Kind-specific flourishes drawn ON TOP of the base platform: patrol rails
+   * (mover), animated belt chevrons (conveyor), launch chevrons (bounce),
+   * glossy sheen + sparkles (ice), crack lines (crumble), dashed pass-through
+   * edge (oneway).
+   */
+  private drawKindDecor(
+    kind: string, p: Platform,
+    x: number, y: number, w: number, h: number,
+    sx: (x: number) => number, sy: (y: number) => number,
+    zoom: number, t: number, seed: number
+  ): void {
+    if (kind === 'platform' || kind === 'ground' || kind === 'wall' ||
+        kind === 'hazard' || kind === 'block' || kind === 'checkpoint' ||
+        kind === 'finish' || kind === 'grapple' || kind === 'blink') return;
+    const ctx = this.ctx;
+    const th = GameRenderer.paletteFor(this.theme, kind);
+
+    if (kind === 'mover') {
+      // Patrol rail through the platform's origin, with end caps showing the
+      // travel span. Rails are drawn faintly so the slab stays readable.
+      const move = p.move;
+      const range = move?.range ?? 0;
+      const axis = move?.axis ?? 'x';
+      const bx = sx(p.baseX ?? p.x);
+      const by = sy(p.baseY ?? p.y);
+      ctx.save();
+      ctx.strokeStyle = GameRenderer.hexA(th.glow, 0.35);
+      ctx.lineWidth = Math.max(1, zoom * 0.05);
+      ctx.setLineDash([zoom * 0.3, zoom * 0.25]);
+      ctx.beginPath();
+      if (axis === 'x') {
+        const cy = by + (p.h * zoom) / 2;
+        ctx.moveTo(bx - range * zoom, cy);
+        ctx.lineTo(bx + range * zoom + w, cy);
+      } else {
+        const cx = bx + w / 2;
+        ctx.moveTo(cx, by - range * zoom);
+        ctx.lineTo(cx, by + range * zoom + h);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // End caps: short perpendicular ticks at both ends of the rail.
+      const cap = zoom * 0.22;
+      ctx.beginPath();
+      if (axis === 'x') {
+        const cy = by + h / 2;
+        ctx.moveTo(bx - range * zoom, cy - cap); ctx.lineTo(bx - range * zoom, cy + cap);
+        ctx.moveTo(bx + range * zoom + w, cy - cap); ctx.lineTo(bx + range * zoom + w, cy + cap);
+      } else {
+        const cx = bx + w / 2;
+        ctx.moveTo(cx - cap, by - range * zoom); ctx.lineTo(cx + cap, by - range * zoom);
+        ctx.moveTo(cx - cap, by + range * zoom + h); ctx.lineTo(cx + cap, by + range * zoom + h);
+      }
+      ctx.stroke();
+      ctx.restore();
+    } else if (kind === 'conveyor') {
+      // Animated chevrons drifting along the belt direction.
+      const dir = (p.speed ?? 0) >= 0 ? 1 : -1;
+      const spacing = Math.max(10, zoom * 1.1);
+      const drift = ((((t * Math.abs(p.speed ?? 0) * zoom * 0.45) % spacing) + spacing) % spacing) * dir;
+      const midY = y + h / 2;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = GameRenderer.hexA(th.glow, 0.7);
+      ctx.lineWidth = Math.max(2, zoom * 0.09);
+      ctx.beginPath();
+      const start = x - spacing + drift;
+      for (let cx = start; cx < x + w + spacing; cx += spacing) {
+        if (cx < x - zoom * 0.3 || cx > x + w + zoom * 0.3) continue;
+        const a = zoom * 0.24;
+        if (dir > 0) {
+          ctx.moveTo(cx - a, midY - h * 0.26);
+          ctx.lineTo(cx + a, midY);
+          ctx.lineTo(cx - a, midY + h * 0.26);
+        } else {
+          ctx.moveTo(cx + a, midY - h * 0.26);
+          ctx.lineTo(cx - a, midY);
+          ctx.lineTo(cx + a, midY + h * 0.26);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    } else if (kind === 'bounce') {
+      // Pulsing up-chevrons: "launch pad" read.
+      const pulse = 0.5 + 0.5 * Math.sin(t * 5 + seed);
+      const cx = x + w / 2;
+      const a = Math.min(zoom * 0.34, w * 0.3);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = GameRenderer.hexA(th.glow, 0.5 + 0.45 * pulse);
+      ctx.lineWidth = Math.max(2, zoom * 0.1);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 2; i++) {
+        const yy = y + h * 0.72 - i * zoom * 0.34 - pulse * zoom * 0.1;
+        ctx.beginPath();
+        ctx.moveTo(cx - a, yy + zoom * 0.26);
+        ctx.lineTo(cx, yy);
+        ctx.lineTo(cx + a, yy + zoom * 0.26);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (kind === 'ice') {
+      // Glossy sheen + twinkling sparkles.
+      ctx.save();
+      const ig = ctx.createLinearGradient(0, y, 0, y + h);
+      ig.addColorStop(0, 'rgba(255,255,255,0.4)');
+      ig.addColorStop(0.45, 'rgba(255,255,255,0.1)');
+      ig.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = ig;
+      ctx.fillRect(x, y, w, h);
+      for (let i = 0; i < 3; i++) {
+        const spx = x + w * (0.15 + 0.35 * i) + GameRenderer.hash(seed + i * 7) * w * 0.1;
+        const spy = y + h * (0.25 + 0.4 * GameRenderer.hash(seed + i * 13));
+        const tw = 0.35 + 0.65 * Math.abs(Math.sin(t * 2.2 + i * 2.1 + seed));
+        ctx.fillStyle = `rgba(255,255,255,${(0.75 * tw).toFixed(3)})`;
+        const r = Math.max(1, zoom * 0.06);
+        ctx.fillRect(spx - r, spy - 1, r * 2, 2);
+        ctx.fillRect(spx - 1, spy - r, 2, r * 2);
+      }
+      ctx.restore();
+    } else if (kind === 'crumble') {
+      // Jagged crack lines across the face (reads as "about to break").
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+      ctx.lineWidth = Math.max(1, zoom * 0.06);
+      for (let i = 0; i < 3; i++) {
+        const cx = x + w * (0.2 + 0.3 * i);
+        ctx.beginPath();
+        ctx.moveTo(cx, y);
+        ctx.lineTo(cx + (GameRenderer.hash(seed + i * 5) - 0.5) * zoom * 0.5, y + h * 0.5);
+        ctx.lineTo(cx + (GameRenderer.hash(seed + i * 9) - 0.5) * zoom * 0.7, y + h);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (kind === 'oneway') {
+      // Dashed bright top edge: "land from above only".
+      ctx.save();
+      ctx.strokeStyle = GameRenderer.hexA(th.glow, 0.85);
+      ctx.setLineDash([zoom * 0.35, zoom * 0.3]);
+      ctx.lineWidth = Math.max(1.5, zoom * 0.08);
+      ctx.beginPath();
+      ctx.moveTo(x, y + 1);
+      ctx.lineTo(x + w, y + 1);
+      ctx.stroke();
       ctx.restore();
     }
   }
@@ -683,7 +892,7 @@ export class GameRenderer {
     let pat = this.tileCache.get(key);
 
     if (pat) return pat;
-    const pal = (theme as unknown as Record<string, PlatformPalette>)[kind] ?? theme.block;
+    const pal = GameRenderer.paletteFor(theme, kind);
     // Derive a full 8-tone tile palette from the theme's per-kind colours:
     // 3 face bands (lit->dark), a dark crack, an edge/seam, a bright rim, and
     // the neon accent. This keeps the pixel-art structure identical across

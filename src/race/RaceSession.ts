@@ -30,6 +30,7 @@ import { LevelManager } from '../levels/LevelManager';
 import { PhysicsConfig } from '../physics/PhysicsConfig';
 import { PhysicsBody } from '../physics/PhysicsBody';
 import { MovementController } from '../player/MovementController';
+import { DynamicPlatforms } from '../levels/DynamicPlatforms';
 import { GamepadActions, createActions } from '../input/InputManager';
 import { shop } from '../systems/Shop';
 
@@ -59,6 +60,7 @@ export class RaceSession {
   private shadowWorld: PhysicsWorld | null = null;
   private shadowLevel: LevelManager | null = null;
   private shadow: MovementController | null = null;
+  private shadowDynamics: DynamicPlatforms | null = null;
 
   private remote: RemoteState | null = null; // guest's live body (host-side)
   private guestFinished = false;
@@ -105,6 +107,12 @@ export class RaceSession {
       body.h = this.config.playerHeight;
       body.reset(this.shadowLevel.start.x, this.shadowLevel.start.y);
       this.shadow = new MovementController(body, this.shadowWorld, this.config);
+      // Mirror the course's dynamic platform behaviours inside the shadow world
+      // so the re-simulation matches what the guest actually experiences
+      // (movers carry, crumbles/blinks phase, pads launch, belts push, ice
+      // slides). It only steps once the race starts, matching the guest's
+      // t=0-at-start reference (the guest resets its own clock in onStart).
+      this.shadowDynamics = new DynamicPlatforms(this.shadowLevel.collision);
     }
   }
 
@@ -224,6 +232,9 @@ export class RaceSession {
       if (this.shadow && !this.guestFinished) {
         this.shadow.jetpackEnabled = shop.isUnlocked('jetpack');
         this.shadow.step(this.guestInput);
+        // Same order as the live Game loop: dynamics step right after the
+        // movement controller resolves collisions.
+        this.shadowDynamics?.step(dt, this.shadow.body, this.shadow);
         const sb = this.shadow.body;
         const f = this.shadowLevel!.finish;
         if (

@@ -3,12 +3,25 @@
 // for the first playable build a flat list is fine and fast.)
 
 import { Solid } from './Collision';
+import type { PlatformKind, MoverMove, BlinkCycle } from '../levels/LevelLoader';
 
 export interface Platform extends Solid {
   /** Visual/interaction tags used by the renderer and systems. */
-  kind?: 'ground' | 'platform' | 'wall' | 'hazard' | 'block' | 'checkpoint' | 'finish' | 'grapple';
+  kind?: PlatformKind;
   color?: string;
   id?: number;
+  // --- Dynamic behavior (copied from LevelPlatform by LevelManager) ---
+  move?: MoverMove; // mover: patrol motion around (baseX, baseY)
+  speed?: number; // conveyor: belt speed (units/s, sign = direction)
+  bounce?: number; // bounce: launch velocity
+  blink?: BlinkCycle; // blink: on/off cycle
+  crumbleDelay?: number; // crumble: touch-to-break delay
+  respawnDelay?: number; // crumble: break-to-respawn delay
+  // --- Runtime state (mutated by DynamicPlatforms, read by the renderer) ---
+  baseX?: number; // mover: authored origin X
+  baseY?: number; // mover: authored origin Y
+  crumbleState?: 'idle' | 'shaking' | 'gone'; // crumble state machine
+  timer?: number; // crumble: countdown for the current state
 }
 
 export class CollisionWorld {
@@ -44,6 +57,7 @@ export class CollisionWorld {
   query(x: number, y: number, w: number, h: number, out: Solid[]): Solid[] {
     out.length = 0;
     for (const s of this.solids) {
+      if (s.disabled || s.sensor) continue;
       if (x < s.x + s.w && x + w > s.x && y < s.y + s.h && y + h > s.y) {
         out.push(s);
       }

@@ -7,6 +7,7 @@
 import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { CollisionWorld, Platform } from '../physics/CollisionWorld';
 import { LevelData } from './LevelLoader';
+import { placeHazards, safeSpotsOf } from './Hazards';
 
 export interface CollectibleState {
   x: number;
@@ -39,13 +40,25 @@ export class LevelManager {
     this.boundless = !!data.boundless;
 
     this.collision.clear();
-    for (const p of data.platforms) {
+    // Spikes are re-seated onto the surfaces they belong to and become lethal,
+    // non-solid sensors (see Hazards.ts / Game.checkHazards).
+    for (const p of placeHazards(data.platforms, safeSpotsOf(data))) {
       const kind = p.kind ?? 'block';
       // Non-solid decorative kinds are skipped for collision (none here yet).
       // In boundless mode, walls are removed so the player is never blocked
       // from moving left / right / up — only the void line (killY) remains.
       if (this.boundless && kind === 'wall') continue;
       const platform: Platform = { x: p.x, y: p.y, w: p.w, h: p.h, kind };
+      // Dynamic behavior fields (only meaningful for their matching kind;
+      // DynamicPlatforms.ts ignores them otherwise).
+      if (p.move) platform.move = p.move;
+      if (p.speed !== undefined) platform.speed = p.speed;
+      if (p.bounce !== undefined) platform.bounce = p.bounce;
+      if (p.blink) platform.blink = p.blink;
+      if (p.crumbleDelay !== undefined) platform.crumbleDelay = p.crumbleDelay;
+      if (p.respawnDelay !== undefined) platform.respawnDelay = p.respawnDelay;
+      if (kind === 'oneway') platform.oneWay = true;
+      if (kind === 'hazard') platform.sensor = true;
       this.collision.add(platform);
     }
 

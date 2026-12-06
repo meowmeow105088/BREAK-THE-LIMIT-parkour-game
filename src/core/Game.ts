@@ -16,6 +16,7 @@ import { PhysicsWorld } from '../physics/PhysicsWorld';
 import { PhysicsBody } from '../physics/PhysicsBody';
 import { Player } from '../player/Player';
 import { LevelManager } from '../levels/LevelManager';
+import { DynamicPlatforms } from '../levels/DynamicPlatforms';
 import { loadLevel, LevelData, LevelPortal } from '../levels/LevelLoader';
 import { KeyboardInput } from '../input/KeyboardInput';
 import { TouchInput } from '../input/TouchInput';
@@ -48,6 +49,17 @@ export class Game {
   private world: PhysicsWorld;
   private player!: Player;
   private level!: LevelManager;
+  // Drives dynamic platform kinds (mover/crumble/blink/bounce/conveyor/ice).
+  // Rebuilt on every loadLevel; null until the first level is loaded.
+  private dynamics: DynamicPlatforms | null = null;
+
+  /** Reset the dynamic-platform phase clock to zero. The race wiring calls
+   *  this at race start so the host's shadow simulation and the guest's local
+   *  simulation share the same t=0 reference for movers / blinkers. */
+  resetDynamicTime(): void {
+    if (this.dynamics) this.dynamics.time = 0;
+  }
+
   private loop: GameLoop;
 
   private keyboard = new KeyboardInput();
@@ -201,6 +213,15 @@ export class Game {
     // AudioContext hasn't started yet (start() kicks it off).
     this.audio.playMusicForRegion(this.theme.id);
     this.level = new LevelManager(this.levelData, this.world);
+    // Dynamic platform behaviors (movers, crumbling, blinking, pads, belts, ice).
+    this.dynamics = new DynamicPlatforms(this.level.collision, {
+      onBounce: () => {
+        this.audio.jump();
+        this.hud.flash('BOING');
+        this.addFlow(15);
+      },
+      onCrumble: () => this.audio.land(),
+    });
     this.portalCps = this.levelData.portals ?? [];
     this.player = new Player(this.level.start.x, this.level.start.y, this.world, this.config, {
       onJump: (d) => {
@@ -384,6 +405,10 @@ export class Game {
     // Run the movement controller (handles abilities + physics + collisions).
     this.player.movement.step(actions);
 
+    // Advance dynamic platforms (mover carry, crumble/blink state machines,
+    // conveyor push, bounce launch, ice friction) after collision resolution.
+    this.dynamics?.step(dt, this.player.body, this.player.movement);
+
     // Multiplayer race: drive the session each physics step.
     if (this.raceSession) {
       const b = this.player.body;
@@ -407,6 +432,7 @@ export class Game {
     this.checkCollectibles();
     this.checkFinish();
     this.checkKillPlane();
+    this.checkHazards();
 
     // Camera follows the player (velocity look-ahead).
     const b = this.player.body;
@@ -562,6 +588,23 @@ export class Game {
     // just keeps falling through the floor into the void instead of dying.
     if (this.gravityFlipped) return;
     if (b.pos.y < this.level.killY) this.kill();
+  }
+
+  // Spikes are lethal on touch. The hitbox is a little smaller than the drawn
+  // spike (inset at the sides, only the lower part of the spike counts) so
+  // grazing a tip is forgiven.
+  private checkHazards(): void {
+    if (this.player.isDead) return;
+    const b = this.player.body;
+    const x0 = b.pos.x + 0.15, x1 = b.pos.x + b.w - 0.15;
+    const y0 = b.pos.y, y1 = b.pos.y + b.h;
+    for (const p of this.level.collision.getPlatforms()) {
+      if (p.kind !== 'hazard' || p.disabled) continue;
+      if (x0 < p.x + p.w - 0.1 && x1 > p.x + 0.1 && y0 < p.y + p.h * 0.7 && y1 > p.y) {
+        this.kill();
+        return;
+      }
+    }
   }
 
   private kill(): void {

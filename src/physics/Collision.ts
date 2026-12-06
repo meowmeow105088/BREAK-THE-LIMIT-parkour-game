@@ -17,6 +17,13 @@ export interface Solid {
   y: number;
   w: number;
   h: number;
+  /** When true the solid is intangible (crumbled / blinked out) - collisions skip it. */
+  disabled?: boolean;
+  /** One-way platform: solid only when the body lands on top from above; bodies
+   *  pass through it while moving up or sideways. */
+  oneWay?: boolean;
+  /** Sensor (e.g. a spike): never blocks movement; gameplay checks overlap. */
+  sensor?: boolean;
 }
 
 function overlaps(a: AABB, b: AABB): boolean {
@@ -59,6 +66,8 @@ export function resolveMovement(
 function moveAxis(body: PhysicsBody, dx: number, dy: number, solids: Solid[]): void {
   const isX = dx !== 0;
   const isY = dy !== 0;
+  // Bottom edge BEFORE this axis move - needed for one-way platform rules.
+  const prevBottom = body.pos.y;
 
   // Tentative position along the moving axis.
   if (isX) body.pos.x += dx;
@@ -67,7 +76,15 @@ function moveAxis(body: PhysicsBody, dx: number, dy: number, solids: Solid[]): v
   const aabb: AABB = { x: body.pos.x, y: body.pos.y, w: body.w, h: body.h };
 
   for (const solid of solids) {
+    if (solid.disabled || solid.sensor) continue;
     if (!overlaps(aabb, solid)) continue;
+
+    if (solid.oneWay) {
+      // One-way platforms are never solid from the side or while rising; only
+      // when falling onto them with the feet already at/above their top face.
+      if (isX || dy > 0) continue;
+      if (prevBottom < solid.y + solid.h - 0.05) continue;
+    }
 
     if (isX) {
       if (dx > 0) {
@@ -104,6 +121,7 @@ function moveAxis(body: PhysicsBody, dx: number, dy: number, solids: Solid[]): v
 export function isOverlapping(body: PhysicsBody, solids: Solid[]): boolean {
   const aabb: AABB = body.aabb;
   for (const solid of solids) {
+    if (solid.sensor) continue;
     if (overlaps(aabb, solid)) return true;
   }
   return false;

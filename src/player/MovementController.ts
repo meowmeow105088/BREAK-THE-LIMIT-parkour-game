@@ -71,6 +71,10 @@ export class MovementController {
   // the jetpack (the jump/double-jump still work as normal).
   jetpackEnabled = true;
 
+  // Surface friction multiplier set by DynamicPlatforms each physics step
+  // (ice platforms drop this toward 0 so the player slides). 1 = normal.
+  groundFrictionScale = 1;
+
   private events: PlayerEvents;
 
   constructor(body: PhysicsBody, world: PhysicsWorld, config: PhysicsConfig, events: PlayerEvents = {}) {
@@ -105,6 +109,7 @@ export class MovementController {
     this.maxSpeedRun = 0;
     this.jetpackHold = 0;
     this.jetpackWasActive = false;
+    this.groundFrictionScale = 1;
     this.setState(PlayerState.Idle);
   }
 
@@ -223,7 +228,7 @@ export class MovementController {
             if (dir < 0 && body.vel.x < -config.maxRunSpeed) body.vel.x = -config.maxRunSpeed;
           }
         } else if (body.onGround) {
-          const f = config.groundFriction * dt;
+          const f = config.groundFriction * this.groundFrictionScale * dt;
           body.vel.x = body.vel.x > 0 ? Math.max(0, body.vel.x - f) : Math.min(0, body.vel.x + f);
         } else {
           const f = config.airFriction * dt;

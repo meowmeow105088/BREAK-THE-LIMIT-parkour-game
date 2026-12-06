@@ -273,7 +273,7 @@ function wireMultiplayer(container: HTMLElement, game: Game): void {
         (window as unknown as { __race?: unknown }).__race = session;
       },
       onCountdown: () => void 0, // the race HUD/overlay handles the visuals
-      onStart: () => void 0,
+      onStart: () => game.resetDynamicTime(), // re-sync mover/blink phase at race start
       onFinish: () => void 0, // RaceSession shows its own result overlay
       onRacerLost: () => void 0,
     });

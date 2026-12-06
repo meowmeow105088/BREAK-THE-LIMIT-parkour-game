@@ -4,13 +4,51 @@
 // be added by dropping in a JSON file without touching the movement code. The
 // loader turns raw JSON into a typed LevelData that the LevelManager builds.
 
+// All platform kinds the game understands. The first eight are the original
+// static kinds; the last seven are DYNAMIC platform types (see
+// ../levels/DynamicPlatforms.ts):
+//   mover    - patrols along an axis (sine motion) and carries the player
+//   crumble  - shakes when touched, breaks away, respawns after a delay
+//   bounce   - jump pad: launches the player upward on contact
+//   ice      - near-frictionless surface
+//   conveyor - belt that pushes the player along X while they stand on it
+//   oneway   - pass-through from below; solid only when landing on top
+//   blink    - phases in/out on a timer (solid only while visible)
+export type PlatformKind =
+  | 'ground' | 'platform' | 'wall' | 'hazard' | 'block' | 'checkpoint' | 'finish' | 'grapple'
+  | 'mover' | 'crumble' | 'bounce' | 'ice' | 'conveyor' | 'oneway' | 'blink';
+
+// Optional motion parameters for `mover` platforms. The platform oscillates
+// around its authored (x, y) position: offset = range * sin(2*PI*speed*t + phase).
+export interface MoverMove {
+  axis?: 'x' | 'y'; // which axis to patrol (default 'x')
+  range: number; // amplitude in world units
+  speed: number; // cycles per second
+  phase?: number; // phase offset in radians (stagger multiple movers)
+}
+
+// Optional blink parameters: the platform is solid for `on` seconds, then
+// intangible for `off` seconds, repeating. `phase` staggers the cycle.
+export interface BlinkCycle {
+  on: number;
+  off: number;
+  phase?: number;
+}
+
 export interface LevelPlatform {
   x: number;
   y: number;
   w: number;
   h: number;
-  kind?: 'ground' | 'platform' | 'wall' | 'hazard' | 'block' | 'checkpoint' | 'finish' | 'grapple';
+  kind?: PlatformKind;
   color?: string;
+  // --- Dynamic behavior fields (all optional; only read by the matching kind) ---
+  move?: MoverMove; // mover: patrol motion
+  speed?: number; // conveyor: belt speed (units/s, sign = direction)
+  bounce?: number; // bounce: launch velocity (default 22)
+  blink?: BlinkCycle; // blink: on/off cycle
+  crumbleDelay?: number; // crumble: seconds of standing before it breaks (default 0.45)
+  respawnDelay?: number; // crumble: seconds broken before it re-forms (default 3)
 }
 
 export interface LevelCollectible {
