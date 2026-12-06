@@ -212,31 +212,52 @@
         z-index: 5;
         user-select: none;
       }
-      .hud-top-left, .hud-top-right, .hud-bottom-left, .hud-bottom-right {
+      /* Classic side-scroller HUD: one row of labelled columns across the top.
+         The right edge is left free for the music / restart / account buttons. */
+      .hud-bar {
         position: absolute;
+        top: 0;
+        left: 0;
+        right: 330px;
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 18px;
+        padding: 12px 22px;
+        text-shadow: 0 2px 0 rgba(0,0,0,0.85);
+      }
+      .hud-col { text-align: center; min-width: 70px; }
+      .hud-col-level { text-align: left; min-width: 150px; }
+      .hud-label { font-size: 11px; font-weight: 800; letter-spacing: .18em; color: #8fa6c8; }
+      .hud-value { font-size: 20px; font-weight: 800; color: #fff; margin-top: 2px; }
+      .hud-bottom-left {
+        position: absolute;
+        bottom: 0;
+        left: 0;
         padding: 14px 18px;
         text-shadow: 0 1px 3px rgba(0,0,0,0.8);
       }
-      .hud-top-left { top: 0; left: 0; text-align: left; }
-      .hud-top-right { top: 0; right: 0; text-align: right; }
-      .hud-bottom-left { bottom: 0; left: 0; text-align: left; }
-      .hud-bottom-right { bottom: 0; right: 0; text-align: right; }
 
-      .hud-level { font-size: 18px; font-weight: 700; color: #fff; letter-spacing: .03em; }
-      .hud-region { font-size: 12px; color: #7fe9ff; margin-top: 2px; }
-      .hud-time { font-size: 22px; font-weight: 700; color: #fff; }
-      .hud-deaths { font-size: 12px; color: #ff9db0; margin-top: 2px; }
+      .hud-level { font-size: 16px; font-weight: 800; color: #fff; letter-spacing: .03em; margin-top: 2px; }
+      .hud-region { font-size: 11px; color: #7fe9ff; margin-top: 1px; }
+      .hud-time { color: #fff; }
+      .hud-deaths { color: #ff9db0; }
 
-      .hud-speed { font-size: 26px; font-weight: 700; color: #7fffd0; }
-      .hud-speed .unit { font-size: 13px; color: #6a8; }
-      .hud-dash { font-size: 14px; color: #c884ff; margin-top: 4px; letter-spacing: .1em; }
+      .hud-speed { color: #7fffd0; }
+      .hud-speed .unit { font-size: 11px; color: #6a8; }
+      .hud-dash { font-size: 14px; color: #c884ff; letter-spacing: .1em; }
       .hud-grapple { font-size: 12px; margin-top: 3px; letter-spacing: .05em; }
       .hud-gravity { font-size: 12px; margin-top: 3px; letter-spacing: .05em; }
 
-      .hud-score { font-size: 18px; font-weight: 700; color: #fff; }
-      .hud-combo { font-size: 22px; font-weight: 800; margin-top: 2px; }
-      .hud-shards { font-size: 13px; color: #ffd84d; margin-top: 4px; }
-      .hud-pr { font-size: 12px; color: #9aa; margin-top: 2px; }
+      .hud-combo { font-size: 14px; font-weight: 800; }
+      .hud-shards { color: #ffd84d; }
+      .hud-pr { font-size: 11px; color: #9aa; margin-top: 1px; }
+      @media (max-width: 900px) {
+        .hud-bar { right: 0; top: 52px; gap: 8px; padding: 8px 12px; }
+        .hud-col { min-width: 0; }
+        .hud-col-level { min-width: 0; }
+        .hud-value { font-size: 15px; }
+      }
 
       .hud-controls {
         position: absolute;

@@ -1,6 +1,9 @@
 // BREAK THE LIMIT - HUD (GDD 11.1).
 //
 // A lightweight DOM overlay (crisper than canvas text and cheaper to update).
+// Laid out like a classic side-scroller: one row of labelled columns across
+// the top (level, flow score, shards, speed, deaths, time), with the ability
+// readouts (dash / grapple / gravity) tucked in the bottom-left corner.
 // Shows: current speed, region & level, dash charges, grapple availability,
 // timer, medal target, flow score, combo multiplier — the full HUD list from
 // the design doc. It also hosts the controls hint and the "restart" affordance.
@@ -32,25 +35,38 @@ export class HUD {
     this.root = document.createElement('div');
     this.root.className = 'hud';
     this.root.innerHTML = `
-      <div class="hud-top-left">
-        <div class="hud-level" id="hud-level">—</div>
-        <div class="hud-region" id="hud-region">—</div>
-      </div>
-      <div class="hud-top-right">
-        <div class="hud-time" id="hud-time">0.00s</div>
-        <div class="hud-deaths" id="hud-deaths">Deaths 0</div>
+      <div class="hud-bar">
+        <div class="hud-col hud-col-level">
+          <div class="hud-label">LEVEL</div>
+          <div class="hud-level" id="hud-level">—</div>
+          <div class="hud-region" id="hud-region">—</div>
+        </div>
+        <div class="hud-col">
+          <div class="hud-label">FLOW</div>
+          <div class="hud-value"><span class="hud-score" id="hud-score">0</span> <span class="hud-combo" id="hud-combo">×1</span></div>
+        </div>
+        <div class="hud-col">
+          <div class="hud-label">SHARDS</div>
+          <div class="hud-value hud-shards" id="hud-shards">◆ 0/0</div>
+        </div>
+        <div class="hud-col">
+          <div class="hud-label">SPEED</div>
+          <div class="hud-value hud-speed"><span id="hud-speed">0.0</span><span class="unit"> u/s</span></div>
+          <div class="hud-pr" id="hud-pr">PR 0.0</div>
+        </div>
+        <div class="hud-col">
+          <div class="hud-label">DEATHS</div>
+          <div class="hud-value hud-deaths" id="hud-deaths">0</div>
+        </div>
+        <div class="hud-col">
+          <div class="hud-label">TIME</div>
+          <div class="hud-value hud-time" id="hud-time">0.00</div>
+        </div>
       </div>
       <div class="hud-bottom-left">
-        <div class="hud-speed"><span id="hud-speed">0.0</span> <span class="unit">u/s</span></div>
         <div class="hud-dash" id="hud-dash">DASH ▮▮▮</div>
         <div class="hud-grapple" id="hud-grapple">GRAPPLE ●</div>
         <div class="hud-gravity" id="hud-gravity">GRAVITY ↓</div>
-      </div>
-      <div class="hud-bottom-right">
-        <div class="hud-score">FLOW <span id="hud-score">0</span></div>
-        <div class="hud-combo" id="hud-combo">×1</div>
-        <div class="hud-shards" id="hud-shards">◆ 0/0</div>
-        <div class="hud-pr" id="hud-pr">PR 0.0</div>
       </div>
       <div class="hud-music" id="hud-music">
         <button class="hud-music-btn" id="hud-music-btn" title="Toggle music (M)">🎵 MUSIC ON</button>
@@ -106,8 +122,8 @@ export class HUD {
   update(d: HudData): void {
     this.els['hud-level'].textContent = d.level;
     this.els['hud-region'].textContent = d.region;
-    this.els['hud-time'].textContent = d.time.toFixed(2) + 's';
-    this.els['hud-deaths'].textContent = 'Deaths ' + d.deaths;
+    this.els['hud-time'].textContent = d.time.toFixed(2);
+    this.els['hud-deaths'].textContent = String(d.deaths);
     this.els['hud-speed'].textContent = d.speed.toFixed(1);
     const pips = '▮'.repeat(d.dashCharges) + '▯'.repeat(Math.max(0, d.dashMax - d.dashCharges));
     this.els['hud-dash'].textContent = 'DASH ' + pips;
